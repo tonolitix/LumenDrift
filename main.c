@@ -17,7 +17,8 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 #define WW 1100.0f
 #define WH 700.0f
 #define TAU 6.2831853f
-#define MAXE 80
+#define MAXE 128
+#define NL 15
 #define MAXSEG 24
 #define RGBA(r,g,b,a) ((unsigned)(r)|((unsigned)(g)<<8)|((unsigned)(b)<<16)|((unsigned)(a)<<24))
 
@@ -40,14 +41,13 @@ static volatile int snd_vol = 70, snd_layer = 0, chime_req = 0, chime_note = 0;
 
 static int audio_thread(SceSize n, void *p) {
     static short __attribute__((aligned(64))) buf[2048];
-    static const float base[6] = {130.8f,116.5f,98.0f,87.3f,73.4f,65.4f};
     static const float pent[5] = {1.0f,1.125f,1.25f,1.5f,1.6667f};
     unsigned ph[3] = {0}, lfo = 0, cph[4] = {0}, cst[4] = {0};
     int env[4] = {0}, done = 0, next = 0, i, v;
     int ch = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, 1024, PSP_AUDIO_FORMAT_STEREO);
     if (ch < 0) return 0;
     while (running) {
-        float f = base[snd_layer];
+        float f = 130.8f * powf(2.0f, -snd_layer / (float)(NL - 1));
         unsigned st[3] = { STEP(f), STEP(f * 1.498f), STEP(f * 2.006f) };
         if (done != chime_req) {
             done = chime_req;
@@ -177,6 +177,7 @@ static const unsigned char *glyph(int c) {
     if (c == ':') return co;
     if (c == '-') return mi;
     if (c == '<') return lt;
+    if (c == '/') { static const unsigned char sl[5]={32,16,8,4,2}; return sl; }
     if (c == '>') return gt;
     return NULL;
 }
@@ -197,13 +198,24 @@ enum { SPARK, BELL, SPINDLE, LANTERN };
 typedef struct { int type, alive, cores, angry; float x, y, vx, vy, a, t, cd; } Ent;
 typedef struct { float x, y, r, life; unsigned c; } Ring;
 typedef struct { unsigned top, bot, a, b; } Pal;
-static const Pal pal[6] = {
- {RGBA(20,120,130,255), RGBA(6,60,70,255),  RGBA(120,255,220,255), RGBA(180,255,150,255)},
- {RGBA(10,85,125,255),  RGBA(5,40,75,255),  RGBA(100,210,255,255), RGBA(150,255,230,255)},
- {RGBA(18,45,110,255),  RGBA(8,18,60,255),  RGBA(130,160,255,255), RGBA(100,240,255,255)},
- {RGBA(30,22,85,255),   RGBA(12,8,42,255),  RGBA(175,120,255,255), RGBA(255,140,220,255)},
- {RGBA(45,12,65,255),   RGBA(18,4,30,255),  RGBA(230,100,255,255), RGBA(255,130,150,255)},
- {RGBA(38,14,35,255),   RGBA(30,14,3,255),  RGBA(255,175,70,255),  RGBA(255,110,80,255)}};
+static const Pal pal[NL] = {
+#define P(r,g,b) RGBA(r,g,b,255)
+ {P(22,128,122),P(6,66,62), P(120,255,210),P(190,255,140)}, /* бирюза-изумруд */
+ {P(14,112,128),P(4,54,70), P(110,250,230),P(160,255,180)},
+ {P(10,90,135), P(4,40,78), P(100,220,255),P(150,255,225)},
+ {P(14,64,142), P(5,26,80), P(90,170,255), P(120,240,255)}, /* сапфир */
+ {P(18,48,125), P(7,18,68), P(110,150,255),P(100,225,255)},
+ {P(32,34,112), P(12,12,55),P(140,130,255),P(120,200,255)}, /* индиго */
+ {P(48,30,110), P(18,10,52),P(165,125,255),P(220,160,255)},
+ {P(72,28,112), P(28,8,52), P(200,120,255),P(255,150,230)}, /* аметист */
+ {P(82,18,90),  P(32,5,40), P(235,105,240),P(255,140,200)},
+ {P(98,12,52),  P(38,3,22), P(255,90,150), P(255,160,170)}, /* рубин */
+ {P(80,8,30),   P(28,2,12), P(255,80,110), P(255,145,110)}, /* бордо */
+ {P(72,36,10),  P(28,13,2), P(255,170,60), P(255,120,70)},  /* янтарь */
+ {P(54,28,14),  P(18,8,5),  P(255,190,80), P(255,150,90)},
+ {P(16,22,105), P(4,5,45),  P(80,120,255), P(255,200,90)},  /* ультрамарин */
+ {P(10,16,120), P(3,3,38),  P(70,110,255), P(255,215,80)}}; /* и золото */
+#undef P
 
 static Ent E[MAXE];
 static Ring R[24];
@@ -214,11 +226,11 @@ static int layer = 0, points = 0, entry_points = 0, nseg = 6, hold = 99;
 /* ---------- сохранение ---------- */
 #define SAVE_PATH "ms0:/PSP/GAME/LumenDrift/save.bin"
 #define SAVE_MAGIC 0x4C445231u
-#define SAVE_VERSION 1u
+#define SAVE_VERSION 2u /* v1: 6 слоёв, та же структура */
 
 typedef struct {
     unsigned magic, version;
-    int max_layer, last_layer;        /* 1..6 */
+    int max_layer, last_layer;        /* 1..15 */
     int volume, glow, show_fps;
     int segments, points;             /* длина и очки роста */
     unsigned checksum;                /* всегда последнее поле */
@@ -255,16 +267,28 @@ static void load_game(void) {
     if (f < 0) return;
     int got = sceIoRead(f, &d, sizeof(d));
     sceIoClose(f);
-    if (got != (int)sizeof(d) || d.magic != SAVE_MAGIC || d.version != SAVE_VERSION
+    if (got != (int)sizeof(d) || d.magic != SAVE_MAGIC || (d.version != 1u && d.version != SAVE_VERSION)
         || d.checksum != checksum(&d)) return;
-    if (d.max_layer < 1 || d.max_layer > 6 || d.last_layer < 1 || d.last_layer > 6
-        || d.volume < 0 || d.volume > 100 || d.glow < 0 || d.glow > 100
+    int top = d.version == 1u ? 6 : NL;
+    if (d.max_layer < 1) d.max_layer = 1;
+    if (d.max_layer > top) d.max_layer = top;
+    if (d.last_layer < 1) d.last_layer = 1;
+    if (d.last_layer > top) d.last_layer = top;
+    if (d.volume < 0 || d.volume > 100 || d.glow < 0 || d.glow > 100
         || d.segments < 6 || d.segments > MAXSEG || d.points < 0 || d.points > 1000000) return;
     max_layer = d.max_layer - 1; layer = d.last_layer - 1;
     snd_vol = d.volume; glow_set = d.glow; show_fps = d.show_fps != 0;
     points = d.points; nseg = d.segments;
 }
 
+static float zs(void) { return 1.0f + layer * 0.035f; } /* размер */
+static float ss(void) { return 1.0f + layer * 0.04f; }  /* скорость */
+static int want(int type) {
+    if (type == SPARK) return 32 + layer - (int)(aggr * 10);
+    if (type == BELL) return 2 + layer / 3 + (int)(aggr * 2);
+    if (type == SPINDLE) return (layer ? 4 * (1 + layer / 5) : 0) + (int)(aggr * 6);
+    return (layer >= 2 ? 1 + (layer - 2) / 3 : 0) + (layer ? (int)(aggr * 2) : 0);
+}
 static float rnd(float a, float b) { return a + (b - a) * (rand() % 10000) / 10000.0f; }
 static float wrapa(float a) { while (a > 3.14159f) a -= TAU; while (a < -3.14159f) a += TAU; return a; }
 static void ring(float x, float y, unsigned c) {
@@ -294,10 +318,10 @@ static void start_layer(int l) {
     for (i = 0; i < MAXSEG; i++) { sx[i] = WW/2 - i*7; sy[i] = WH/2; sa[i] = 0; }
     pvx = pvy = 0; energy = 1; aggr = 0; fade = 1; hold = 99;
     portx[0] = WW - 160; porty[0] = WH - 150; portx[1] = 160; porty[1] = 150;
-    for (i = 0; i < 34; i++) spawn_far(SPARK);
-    for (i = 0; i < 2 + l/2; i++) spawn_far(BELL);
-    if (l >= 1) spawn_far(SPINDLE);
-    for (i = 3; i <= l + 1; i += 2) spawn_far(LANTERN);
+    for (i = 0; i < want(SPARK); i++) spawn_far(SPARK);
+    for (i = 0; i < want(BELL); i++) spawn_far(BELL);
+    for (i = 0; i < want(SPINDLE); i += 4) spawn_far(SPINDLE);
+    for (i = 0; i < want(LANTERN); i++) spawn_far(LANTERN);
     camx = sx[0] - 240; camy = sy[0] - 136;
 }
 static void eat(float x, float y, int gain, int demo) {
@@ -314,7 +338,7 @@ static void update(float ix, float iy, int cross, int demo) {
     if (cross) { hold++; boost = hold > 10 && energy > 0; }
     else {
         if (hold > 0 && hold <= 10 && energy >= 0.25f) {
-            pvx += cosf(sa[0]) * 4.5f; pvy += sinf(sa[0]) * 4.5f;
+            pvx += cosf(sa[0]) * 8.5f; pvy += sinf(sa[0]) * 8.5f;
             energy -= 0.25f; aggr += 0.08f; ring(sx[0], sy[0], pal[layer].a);
         }
         hold = 0;
@@ -322,13 +346,15 @@ static void update(float ix, float iy, int cross, int demo) {
     if (boost) {
         energy -= dt * 0.35f; aggr += dt * 0.06f;
         if (((int)(T*60)) % 14 == 0) ring(sx[0], sy[0], pal[layer].a);
-    } else energy += dt * (mag > 0.1f ? 0.12f : 0.3f);
+    } else energy += dt * (mag > 0.1f ? 0.2f : 0.55f);
     energy = energy < 0 ? 0 : energy > 1 ? 1 : energy;
     aggr -= dt * 0.025f; aggr = aggr < 0 ? 0 : aggr > 1 ? 1 : aggr;
 
-    if (mag > 0.01f) sa[0] = wrapa(sa[0] + wrapa(atan2f(iy, ix) - sa[0]) * 0.11f);
-    float thrust = mag * 0.17f + (boost ? 0.3f : 0);
-    pvx = (pvx + cosf(sa[0]) * thrust) * 0.92f; pvy = (pvy + sinf(sa[0]) * thrust) * 0.92f;
+    if (mag > 0.01f) sa[0] = wrapa(sa[0] + wrapa(atan2f(iy, ix) - sa[0]) * 0.15f);
+    float thrust = mag * 0.39f + (boost ? 0.55f : 0);
+    pvx = (pvx + cosf(sa[0]) * thrust) * 0.88f; pvy = (pvy + sinf(sa[0]) * thrust) * 0.88f;
+    float v = hypotf(pvx, pvy);
+    if (v > 11) { pvx *= 11 / v; pvy *= 11 / v; v = 11; }
     sx[0] += pvx; sy[0] += pvy;
     if (sx[0] < 15) { sx[0] = 15; pvx = fabsf(pvx); }
     if (sx[0] > WW-15) { sx[0] = WW-15; pvx = -fabsf(pvx); }
@@ -336,7 +362,8 @@ static void update(float ix, float iy, int cross, int demo) {
     if (sy[0] > WH-15) { sy[0] = WH-15; pvy = -fabsf(pvy); }
 
     nseg = segments_for(points);
-    float space = boost ? 9.0f : 7.0f;
+    static float space = 7;
+    space += ((boost ? 9.0f : 7.0f) - space) * 0.1f;
     for (i = 1; i < MAXSEG; i++) {
         float a = atan2f(sy[i-1]-sy[i], sx[i-1]-sx[i]), d = wrapa(a - sa[i-1]);
         if (d > 0.4f) a = sa[i-1] + 0.4f;
@@ -344,9 +371,15 @@ static void update(float ix, float iy, int cross, int demo) {
         sa[i] = wrapa(a);
         sx[i] += (sx[i-1] - cosf(a)*space - sx[i]) * 0.65f;
         sy[i] += (sy[i-1] - sinf(a)*space - sy[i]) * 0.65f;
+        float ex = sx[i] - sx[i-1], ey = sy[i] - sy[i-1], ed = hypotf(ex, ey);
+        if (ed > space * 1.25f) {
+            sx[i] = sx[i-1] + ex * space * 1.25f / ed;
+            sy[i] = sy[i-1] + ey * space * 1.25f / ed;
+        }
     }
 
-    int attacking = boost || hypotf(pvx, pvy) > 3.0f;
+    int attacking = boost || v > 3.6f;
+    float z = zs(), q = ss();
     for (i = 0; i < MAXE; i++) {
         Ent *e = &E[i];
         if (!e->alive) continue;
@@ -355,21 +388,21 @@ static void update(float ix, float iy, int cross, int demo) {
         e->t += dt; if (e->cd > 0) e->cd -= dt;
         if (e->type == SPARK) {
             e->a += sinf(e->t * 1.7f + i) * 0.05f;
-            e->vx += cosf(e->a) * 0.02f; e->vy += sinf(e->a) * 0.02f;
-            if (boost && d < 90) { e->vx += dx/d * 0.35f; e->vy += dy/d * 0.35f; }
+            e->vx += cosf(e->a) * 0.02f * q; e->vy += sinf(e->a) * 0.02f * q;
+            if (boost && d < 120) { e->vx += dx/d * 0.5f; e->vy += dy/d * 0.5f; }
             e->vx *= 0.96f; e->vy *= 0.96f;
-            if (d < 11) { e->alive = 0; eat(e->x, e->y, 1, demo); }
+            if (d < 11 + v*0.8f) { e->alive = 0; eat(e->x, e->y, 1, demo); }
         } else if (e->type == BELL) {
-            if (sinf(e->t * 2.2f) > 0.96f) { e->vx += cosf(e->a)*0.22f; e->vy += sinf(e->a)*0.22f; }
+            if (sinf(e->t * 2.2f) > 0.96f) { e->vx += cosf(e->a)*0.22f*q; e->vy += sinf(e->a)*0.22f*q; }
             e->a += sinf(e->t * 0.4f + i) * 0.008f;
             e->vx *= 0.97f; e->vy *= 0.97f;
-            if (d < 20 + layer && e->cd <= 0) {
+            if (d < 20*z + v*0.5f && e->cd <= 0) {
                 e->cd = 0.5f; e->cores--; eat(e->x, e->y, 3, demo);
                 if (!e->cores) e->alive = 0;
             }
         } else if (e->type == SPINDLE) {
             float sp = 0.07f;
-            if (d < (attacking ? 130 : 55)) { e->a = atan2f(-dy, -dx) + sinf(e->t*5)*0.4f; sp = attacking ? 0.24f : 0.12f; }
+            if (d < (attacking ? 130 + layer*4 : 55)) { e->a = atan2f(-dy, -dx) + sinf(e->t*5)*0.4f; sp = attacking ? 0.24f : 0.12f; }
             else {
                 int j;
                 for (j = 0; j < MAXE; j++) if (j != i && E[j].alive && E[j].type == SPINDLE) {
@@ -377,13 +410,13 @@ static void update(float ix, float iy, int cross, int demo) {
                     if (g > 30 && g < 200) { e->a += wrapa(atan2f(gy, gx) - e->a) * 0.02f; break; }
                 }
             }
-            e->vx = (e->vx + cosf(e->a)*sp) * 0.94f; e->vy = (e->vy + sinf(e->a)*sp) * 0.94f;
-            if (d < 13) { e->alive = 0; eat(e->x, e->y, 8, demo); }
+            e->vx = (e->vx + cosf(e->a)*sp*q) * 0.94f; e->vy = (e->vy + sinf(e->a)*sp*q) * 0.94f;
+            if (d < 13*z + v*0.8f) { e->alive = 0; eat(e->x, e->y, 8, demo); }
         } else {
             float c = cosf(e->a), s = sinf(e->a); int k;
             for (k = 0; k < e->cores; k++) {
-                float nx = e->x + c*(14 - k*16), ny = e->y + s*(14 - k*16);
-                if (attacking && e->cd <= 0 && hypotf(sx[0]-nx, sy[0]-ny) < 14) {
+                float nx = e->x + c*(14 - k*16)*z, ny = e->y + s*(14 - k*16)*z;
+                if (attacking && e->cd <= 0 && hypotf(sx[0]-nx, sy[0]-ny) < 14*z + v*0.5f) {
                     e->cores--; e->cd = 0.9f; e->angry = 1; eat(nx, ny, 10, demo);
                     break;
                 }
@@ -391,14 +424,16 @@ static void update(float ix, float iy, int cross, int demo) {
             if (!e->cores) { e->alive = 0; continue; }
             if (e->angry && e->cd <= 0) {
                 /* короткий выпад */
-                e->a = atan2f(dy, dx); e->angry = 0; e->cd = 2.0f;
-                float v = 3.0f + aggr * 3.0f;
-                e->vx = cosf(e->a)*v; e->vy = sinf(e->a)*v; ring(e->x, e->y, pal[layer].b);
+                e->a = atan2f(dy, dx); e->angry = 0; e->cd = 2.0f - layer*0.07f;
+                float lv = (3.0f + aggr * 3.0f) * q;
+                e->vx = cosf(e->a)*lv; e->vy = sinf(e->a)*lv; ring(e->x, e->y, pal[layer].b);
             }
+            /* в глубине сами нападают на активного охотника */
+            if (layer >= 7 && aggr > 0.4f && e->cd <= 0 && d < 60 + layer*6) { e->angry = 1; e->cd = 0.8f; }
             if (e->angry) e->a += wrapa(atan2f(dy, dx) - e->a) * 0.05f;
-            e->vx = e->vx*0.95f + cosf(e->a)*0.012f; e->vy = e->vy*0.95f + sinf(e->a)*0.012f;
-            if (!demo && d < 26 && hurt <= 0 && hypotf(e->vx, e->vy) > 1.5f) {
-                hurt = 1.5f; points = points > 6 ? points - 6 : 0;
+            e->vx = e->vx*0.95f + cosf(e->a)*0.012f*q; e->vy = e->vy*0.95f + sinf(e->a)*0.012f*q;
+            if (!demo && d < 26*z && hurt <= 0 && hypotf(e->vx, e->vy) > 1.5f) {
+                hurt = 1.5f; int lost = 6 + layer/2; points = points > lost ? points - lost : 0;
                 pvx = dx/d*5; pvy = dy/d*5;
             }
         }
@@ -407,20 +442,18 @@ static void update(float ix, float iy, int cross, int demo) {
         if (e->y < 20 || e->y > WH-20) { e->vy = -e->vy; e->a = -e->a; e->y = e->y < 20 ? 20 : WH-20; }
     }
     /* мягкое пополнение под темп игрока */
-    if (((int)(T*60)) % 90 == 0) {
-        if (n[SPARK] < 34 - (int)(aggr*10)) spawn_far(SPARK);
-        else if (n[BELL] < 2 + layer/2 + (int)(aggr*2)) spawn_far(BELL);
-        else if (n[SPINDLE] < (layer >= 1 ? 4 : 0) + (int)(aggr*6)) spawn_far(SPINDLE);
-        else if (n[LANTERN] < (layer >= 2 ? (layer-1)/2 + (int)(aggr*2) : 0)) spawn_far(LANTERN);
+    if (((int)(T*60)) % (90 - layer*3) == 0) {
+        for (i = SPARK; i <= LANTERN; i++)
+            if (n[i] < want(i)) { spawn_far(i); break; }
     }
     for (i = 0; i < 24; i++) if (R[i].life > 0) { R[i].r += 1.3f; R[i].life -= 0.025f; }
     for (i = 0; i < 2; i++) {
         portx[i] += cosf(T*0.3f + i*3)*0.15f; porty[i] += sinf(T*0.4f + i*3)*0.15f;
         int to = layer + (i ? -1 : 1);
-        if (!demo && to >= 0 && to < 6 && hypotf(sx[0]-portx[i], sy[0]-porty[i]) < 20) { start_layer(to); save_game(); break; }
+        if (!demo && to >= 0 && to < NL && hypotf(sx[0]-portx[i], sy[0]-porty[i]) < 20) { start_layer(to); save_game(); break; }
     }
     if (hurt > 0) hurt -= dt;
-    camx += (sx[0] - 240 - camx) * 0.08f; camy += (sy[0] - 136 - camy) * 0.08f;
+    camx += (sx[0] - 240 - camx) * 0.11f; camy += (sy[0] - 136 - camy) * 0.11f;
     camx = camx < 0 ? 0 : camx > WW-480 ? WW-480 : camx;
     camy = camy < 0 ? 0 : camy > WH-272 ? WH-272 : camy;
 }
@@ -436,7 +469,7 @@ static void draw_world(void) {
     }
     for (i = 0; i < 2; i++) {
         int to = layer + (i ? -1 : 1);
-        if (to < 0 || to > 5) continue;
+        if (to < 0 || to >= NL) continue;
         float x = portx[i] - camx, y = porty[i] - camy;
         unsigned c = i ? RGBA(200,230,90,255) : RGBA(100,80,255,255);
         glow(x, y, 46, c, 0.45f);
@@ -446,11 +479,11 @@ static void draw_world(void) {
     for (i = 0; i < MAXE; i++) {
         Ent *e = &E[i];
         float x = e->x - camx, y = e->y - camy, c = cosf(e->a), s = sinf(e->a);
-        if (!e->alive || x < -70 || y < -70 || x > 550 || y > 342) continue;
+        if (!e->alive || x < -90 || y < -90 || x > 570 || y > 362) continue;
         if (e->type == SPARK) {
             glow(x, y, 7 + sinf(e->t*4), p->b, 0.6f); glow(x, y, 2.5f, 0xFFFFFFFF, 0.8f);
         } else if (e->type == BELL) {
-            float q = sinf(e->t*2.2f), r = 17 + layer - q*3;
+            float q = sinf(e->t*2.2f), r = (17 - q*3) * zs();
             glow(x, y, r*1.8f, p->a, 0.2f);
             for (k = 0; k < 8; k++) { /* купол */
                 float a = e->a - 1.7f + k*0.425f, b = a + 0.425f;
@@ -465,13 +498,13 @@ static void draw_world(void) {
             }
             for (k = 0; k < e->cores; k++) glow(x + cosf(k*2.1f+e->t)*6, y + sinf(k*2.1f+e->t)*6, 6, p->b, 0.9f);
         } else if (e->type == SPINDLE) {
-            diamond(x, y, e->a, 14, 3, p->b, 0.9f); glow(x + c*7, y + s*7, 6, p->b, 0.6f);
+            diamond(x, y, e->a, 14*zs(), 3*zs(), p->b, 0.9f); glow(x + c*7, y + s*7, 6, p->b, 0.6f);
             line(x - c*12, y - s*12, x - c*28, y - s*28, 2, alpha(p->b,0.4f), alpha(p->b,0));
         } else {
-            glow(x, y, 55, p->a, e->angry ? 0.35f : 0.15f);
-            for (k = 3; k >= 0; k--) diamond(x + c*(14-k*16), y + s*(14-k*16), e->a, 13, 18 - k*3, p->a, 0.55f);
+            glow(x, y, 55*zs(), p->a, e->angry ? 0.35f : 0.15f);
+            for (k = 3; k >= 0; k--) diamond(x + c*(14-k*16)*zs(), y + s*(14-k*16)*zs(), e->a, 13*zs(), (18 - k*3)*zs(), p->a, 0.55f);
             for (k = 0; k < e->cores; k++) {
-                float nx = x + c*(14-k*16), ny = y + s*(14-k*16);
+                float nx = x + c*(14-k*16)*zs(), ny = y + s*(14-k*16)*zs();
                 glow(nx, ny, 9 + sinf(T*5+k)*2, p->b, 0.9f); glow(nx, ny, 3, 0xFFFFFFFF, 0.8f);
             }
         }
@@ -548,10 +581,16 @@ int main(void) {
         if (m < 0.19f) ix = iy = 0;
         else { float k = ((m > 1 ? 1 : m) - 0.19f) / 0.81f / m; ix *= k; iy *= k; }
 
-        int count = state == TITLE || state == PAUSE ? 4 : state == LAYERS ? 6 : 3;
+        int count = state == TITLE || state == PAUSE ? 4 : state == LAYERS ? NL : 3;
         if (state != PLAY) {
             if (press & PSP_CTRL_UP) sel = (sel + count - 1) % count;
             if (press & PSP_CTRL_DOWN) sel = (sel + 1) % count;
+        }
+        if (state == LAYERS) { /* крестовина по сетке */
+            if (press & PSP_CTRL_UP) sel = (sel + NL - 4) % NL; /* итого -5 */
+            if (press & PSP_CTRL_DOWN) sel = (sel + 4) % NL;    /* итого +5 */
+            if (press & PSP_CTRL_LEFT) sel = (sel + NL - 1) % NL;
+            if (press & PSP_CTRL_RIGHT) sel = (sel + 1) % NL;
         }
         int ok = press & PSP_CTRL_CROSS, no = press & PSP_CTRL_CIRCLE, go = 0;
         if (state == TITLE) {
@@ -586,9 +625,9 @@ int main(void) {
         additive = -1; blend(0);
         draw_world();
         if (state == PLAY) {
-            char num[4];
-            sprintf(num, "%d", layer + 1);
-            blend(0); text(466, 256, 1.5f, RGBA(220,240,255,90), num);
+            char num[16];
+            sprintf(num, "%d/%d", layer + 1, NL);
+            blend(0); text(450, 256, 1.5f, RGBA(220,240,255,90), num);
             if (hold > 0 || energy < 0.99f)
                 arc(sx[0]-camx, sy[0]-camy, 18, -1.5708f, TAU*energy, alpha(pal[layer].a, 0.6f), 1.5f);
         } else {
@@ -606,16 +645,18 @@ int main(void) {
                 text(240, 45, 3, 0xFFFFFFFF, "ПАУЗА");
                 for (i = 0; i < 4; i++) item(i, sel, 110 + i*30, pm[i]);
             } else if (state == LAYERS) {
-                text(240, 22, 3, 0xFFFFFFFF, "СЛОИ");
-                for (i = 0; i < 6; i++) {
-                    char b[24]; float y = 66 + i*31;
-                    sprintf(b, "СЛОЙ %d", i + 1);
-                    item(i, sel, y, b);
-                    if (i <= max_layer) glow(150, y + 7, 9, pal[i].b, 0.9f);
+                text(240, 18, 3, 0xFFFFFFFF, "СЛОИ");
+                for (i = 0; i < NL; i++) {
+                    char b[8];
+                    float x = 19 + (i % 5) * 90, y = 54 + (i / 5) * 68;
                     blend(0);
-                    rect(320, y-4, 24, 22, pal[i].top, pal[i].bot);
-                    rect(348, y-4, 24, 22, pal[i].a, pal[i].a);
-                    rect(376, y-4, 24, 22, pal[i].b, pal[i].b);
+                    if (i == sel) rect(x-3, y-3, 88, 64, 0xFFFFFFFF, 0xFFFFFFFF);
+                    rect(x, y, 82, 58, pal[i].top, pal[i].bot);
+                    rect(x+22, y+40, 16, 10, pal[i].a, pal[i].a);
+                    rect(x+44, y+40, 16, 10, pal[i].b, pal[i].b);
+                    sprintf(b, "%d", i + 1);
+                    text(x+41, y+12, 3, 0xFFFFFFFF, b);
+                    if (i <= max_layer) glow(x+73, y+9, 8, pal[i].b, 0.9f);
                 }
             } else {
                 char b[40];
