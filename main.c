@@ -4,6 +4,8 @@
 #include <pspgu.h>
 #include <pspaudio.h>
 #include <psppower.h>
+#include <pspiofilemgr.h>
+#include <stddef.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -207,7 +209,61 @@ static Ent E[MAXE];
 static Ring R[24];
 static float sx[MAXSEG], sy[MAXSEG], sa[MAXSEG], pvx, pvy, energy = 1, aggr = 0, camx, camy, T = 0, fade = 0, hurt = 0;
 static float portx[2], porty[2];
-static int layer = 0, points = 0, entry_points = 0, nseg = 6, hold = 99, started = 0;
+static int layer = 0, points = 0, entry_points = 0, nseg = 6, hold = 99;
+
+/* ---------- сохранение ---------- */
+#define SAVE_PATH "ms0:/PSP/GAME/LumenDrift/save.bin"
+#define SAVE_MAGIC 0x4C445231u
+#define SAVE_VERSION 1u
+
+typedef struct {
+    unsigned magic, version;
+    int max_layer, last_layer;        /* 1..6 */
+    int volume, glow, show_fps;
+    int segments, points;             /* длина и очки роста */
+    unsigned checksum;                /* всегда последнее поле */
+} Save;
+
+static int max_layer = 0, show_fps = 0;
+
+static unsigned checksum(const Save *d) { /* FNV-1a */
+    const unsigned char *p = (const unsigned char *)d;
+    unsigned h = 2166136261u, i;
+    for (i = 0; i < offsetof(Save, checksum); i++) h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+static int segments_for(int pts) {
+    int n = 6 + pts / 8;
+    return n > MAXSEG ? MAXSEG : n;
+}
+static void save_game(void) {
+    Save d;
+    if (layer > max_layer) max_layer = layer;
+    d.magic = SAVE_MAGIC; d.version = SAVE_VERSION;
+    d.max_layer = max_layer + 1; d.last_layer = layer + 1;
+    d.volume = snd_vol; d.glow = glow_set; d.show_fps = show_fps;
+    d.segments = segments_for(points); d.points = points;
+    d.checksum = checksum(&d);
+    SceUID f = sceIoOpen(SAVE_PATH, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (f < 0) return; /* нет карты или папки: играем без сохранения */
+    sceIoWrite(f, &d, sizeof(d));
+    sceIoClose(f);
+}
+static void load_game(void) {
+    Save d;
+    SceUID f = sceIoOpen(SAVE_PATH, PSP_O_RDONLY, 0777);
+    if (f < 0) return;
+    int got = sceIoRead(f, &d, sizeof(d));
+    sceIoClose(f);
+    if (got != (int)sizeof(d) || d.magic != SAVE_MAGIC || d.version != SAVE_VERSION
+        || d.checksum != checksum(&d)) return;
+    if (d.max_layer < 1 || d.max_layer > 6 || d.last_layer < 1 || d.last_layer > 6
+        || d.volume < 0 || d.volume > 100 || d.glow < 0 || d.glow > 100
+        || d.segments < 6 || d.segments > MAXSEG || d.points < 0 || d.points > 1000000) return;
+    max_layer = d.max_layer - 1; layer = d.last_layer - 1;
+    snd_vol = d.volume; glow_set = d.glow; show_fps = d.show_fps != 0;
+    points = d.points; nseg = d.segments;
+}
 
 static float rnd(float a, float b) { return a + (b - a) * (rand() % 10000) / 10000.0f; }
 static float wrapa(float a) { while (a > 3.14159f) a -= TAU; while (a < -3.14159f) a += TAU; return a; }
@@ -279,7 +335,7 @@ static void update(float ix, float iy, int cross, int demo) {
     if (sy[0] < 15) { sy[0] = 15; pvy = fabsf(pvy); }
     if (sy[0] > WH-15) { sy[0] = WH-15; pvy = -fabsf(pvy); }
 
-    nseg = 6 + points / 8; if (nseg > MAXSEG) nseg = MAXSEG;
+    nseg = segments_for(points);
     float space = boost ? 9.0f : 7.0f;
     for (i = 1; i < MAXSEG; i++) {
         float a = atan2f(sy[i-1]-sy[i], sx[i-1]-sx[i]), d = wrapa(a - sa[i-1]);
@@ -361,7 +417,7 @@ static void update(float ix, float iy, int cross, int demo) {
     for (i = 0; i < 2; i++) {
         portx[i] += cosf(T*0.3f + i*3)*0.15f; porty[i] += sinf(T*0.4f + i*3)*0.15f;
         int to = layer + (i ? -1 : 1);
-        if (!demo && to >= 0 && to < 6 && hypotf(sx[0]-portx[i], sy[0]-porty[i]) < 20) { start_layer(to); break; }
+        if (!demo && to >= 0 && to < 6 && hypotf(sx[0]-portx[i], sy[0]-porty[i]) < 20) { start_layer(to); save_game(); break; }
     }
     if (hurt > 0) hurt -= dt;
     camx += (sx[0] - 240 - camx) * 0.08f; camy += (sy[0] - 136 - camy) * 0.08f;
@@ -453,12 +509,13 @@ static int item(int i, int sel, float y, const char *s) {
 }
 
 int main(void) {
-    int state = TITLE, sel = 0, back = TITLE, show_fps = 0, frames = 0, fps = 60, i;
+    int state = TITLE, sel = 0, back = TITLE, frames = 0, fps = 60, i;
     unsigned old = 0, last;
     SceCtrlData pad;
     scePowerSetClockFrequency(333, 333, 166);
     sceKernelStartThread(sceKernelCreateThread("cb", cb_thread, 0x11, 0x1000, 0, 0), 0, 0);
     for (i = 0; i < 1024; i++) sine[i] = (short)(sinf(i * TAU / 1024) * 32000);
+    load_game();
     int au = sceKernelCreateThread("audio", audio_thread, 0x12, 0x4000, PSP_THREAD_ATTR_USER, 0);
     sceKernelStartThread(au, 0, 0);
     sceCtrlSetSamplingCycle(0);
@@ -481,7 +538,7 @@ int main(void) {
     sceGuDisplay(GU_TRUE);
 
     srand(sceKernelGetSystemTimeLow());
-    start_layer(0);
+    start_layer(layer);
     last = sceKernelGetSystemTimeLow();
 
     while (running) {
@@ -498,29 +555,29 @@ int main(void) {
         }
         int ok = press & PSP_CTRL_CROSS, no = press & PSP_CTRL_CIRCLE, go = 0;
         if (state == TITLE) {
-            if ((press & PSP_CTRL_START) || (ok && sel == 0)) { if (!started) { points = 0; start_layer(0); } go = 1; }
+            if ((press & PSP_CTRL_START) || (ok && sel == 0)) go = 1;
             else if (ok && sel == 1) { state = LAYERS; sel = layer; }
             else if (ok && sel == 2) { back = TITLE; state = SETTINGS; sel = 0; }
             else if (ok) running = 0;
         } else if (state == LAYERS) {
-            if (ok) { points = 0; start_layer(sel); go = 1; }
+            if (ok) { start_layer(sel); save_game(); go = 1; }
             else if (no) { state = TITLE; sel = 1; }
         } else if (state == SETTINGS) {
             int d = (press & PSP_CTRL_RIGHT) || ok ? 1 : (press & PSP_CTRL_LEFT) ? -1 : 0;
             if (d && sel == 0) snd_vol = (snd_vol + d*10 + 110) % 110;
             if (d && sel == 1) glow_set = (glow_set + d*10 + 110) % 110;
             if (d && sel == 2) show_fps = !show_fps;
-            if (no) { state = back; sel = 2; }
+            if (no) { save_game(); state = back; sel = 2; }
         } else if (state == PLAY) {
             if (press & PSP_CTRL_START) { state = PAUSE; sel = 0; }
             else update(ix, iy, pad.Buttons & PSP_CTRL_CROSS, 0);
         } else {
             if ((press & PSP_CTRL_START) || no || (ok && sel == 0)) go = 1;
-            else if (ok && sel == 1) { points = entry_points; start_layer(layer); go = 1; }
+            else if (ok && sel == 1) { points = entry_points; start_layer(layer); save_game(); go = 1; }
             else if (ok && sel == 2) { back = PAUSE; state = SETTINGS; sel = 0; }
             else if (ok) { state = TITLE; sel = 0; }
         }
-        if (go) { state = PLAY; started = 1; hold = 99; }
+        if (go) { state = PLAY; hold = 99; }
         /* живой фон меню: Люминофор плывёт сам */
         if (state == TITLE || state == LAYERS || (state == SETTINGS && back == TITLE))
             update(cosf(T*0.5f)*0.5f, sinf(T*0.8f)*0.5f, 0, 1);
@@ -554,6 +611,7 @@ int main(void) {
                     char b[24]; float y = 66 + i*31;
                     sprintf(b, "СЛОЙ %d", i + 1);
                     item(i, sel, y, b);
+                    if (i <= max_layer) glow(150, y + 7, 9, pal[i].b, 0.9f);
                     blend(0);
                     rect(320, y-4, 24, 22, pal[i].top, pal[i].bot);
                     rect(348, y-4, 24, 22, pal[i].a, pal[i].a);
@@ -577,6 +635,7 @@ int main(void) {
         sceDisplayWaitVblankStart();
         sceGuSwapBuffers();
     }
+    save_game();
     sceKernelWaitThreadEnd(au, NULL);
     sceGuTerm();
     sceKernelExitGame();
